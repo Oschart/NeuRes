@@ -94,12 +94,11 @@ class ResUNSAT():
 
         self.dataset = dataset_dict
         # UNSAT size stats
-        if self.config['test_only']:
-            self.orig_res_size = sum([len(s.certificate) for s in dataset_dict["test"]["problems"] if not s.is_sat])
-            self.total_problems = len(dataset_dict["test"]["problems"])
-        else:
-            self.orig_res_size = sum([len(s.certificate) for s in dataset_dict["train"]["problems"] if not s.is_sat])
-            self.total_problems = len(dataset_dict["train"]["problems"])
+        stat_split = "test" if self.config['test_only'] else "train"
+        stat_problems = dataset_dict[stat_split]["problems"]
+        self.orig_res_size = sum(len(s.certificate) for s in stat_problems if not s.is_sat)
+        self.total_problems = len(stat_problems)
+        self.total_unsat = sum(1 for s in stat_problems if not s.is_sat)
         self.shrunk_res_size = self.orig_res_size
         
         self.reproven = 0

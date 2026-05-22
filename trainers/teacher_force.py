@@ -83,10 +83,23 @@ class TeacherForce():
                 if self.config['shrink_skip']:
                     keep_for_train[b] = False
         if any_shrunk:
-            shrink_factor = self.env.shrunk_res_size / max(self.env.orig_res_size, 1)
-            reproven_ratio = self.env.reproven / max(self.env.total_problems, 1)
+            # Fraction of the initial (CSV-parsed, or pkl-loaded) total UNSAT
+            # proof length we've cut so far. In [0, 1]; higher = more reduction.
+            reduction_frac = 1.0 - self.env.shrunk_res_size / max(self.env.orig_res_size, 1)
+            # Fraction of UNSAT problems shrunk at least once. In [0, 1].
+            n_unique_reproven = len(self.env.stats[self.mode])
+            frac_reproven = n_unique_reproven / max(self.env.total_unsat, 1)
+            # Average number of shrink events per UNSAT problem. Unbounded —
+            # a single problem can be re-shrunk many times across epochs (this
+            # is what the old `re-proven` metric was tracking; renamed so the
+            # >1.0 values aren't confusing).
+            avg_reshrinks = self.env.reproven / max(self.env.total_unsat, 1)
             self._add_rollout_stat(
-                {"shrink_factor": shrink_factor, "re-proven": reproven_ratio},
+                {
+                    "reduction_frac": reduction_frac,
+                    "frac_reproven": frac_reproven,
+                    "avg_reshrinks_per_problem": avg_reshrinks,
+                },
                 "train", "", roll_window=1,
             )
 
