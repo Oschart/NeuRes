@@ -33,7 +33,7 @@ test_opt, _ = parser.parse_known_args()
 with open("ablations.json", "r") as f:
 	model_registry = json.load(f)
 
-if test_opt.models == "all":
+if test_opt.models in ("all", ["all"]):
 	test_opt.models = sorted(model_registry.keys())
 
 

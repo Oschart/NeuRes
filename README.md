@@ -29,6 +29,27 @@ For our clause selection mechanism, we use three different architectures:
 #### Anchored Self-Attention (Anch-Attn)
 ![image info](./images/clause_selectors3.png)
 
+## Results
+
+Headline numbers from the paper, for checking a reproduction. "Proven" is the share of test formulas for which the model produced a valid certificate (a resolution proof for UNSAT, a satisfying assignment for SAT) within the step limit. p-Len is the length of the model's proof divided by the teacher's proof length; lower is better, and below 1.0 means shorter than the teacher.
+
+**Attention variants** (Table 1): trained on 8K UNSAT `SR(U(10, 40))` formulas, tested on 10K unseen ones.
+
+| Variant | Static embedding: Proven (%) | Static: p-Len | Dynamic embedding: Proven (%) | Dynamic: p-Len |
+| --- | --- | --- | --- | --- |
+| Casc-Attn | 14.72 | 1.87 | 37.33 | 1.79 |
+| Full-Attn | 25.38 | 1.61 | **95.2** | 1.67 |
+| Anch-Attn | 28.72 | 2.12 | 60.5 | 2.28 |
+
+**Bootstrapping** (Table 2): after bootstrapped training, 90.08% of the teacher proofs in the training set were shortened, and the total number of proof steps in the dataset fell by 31.85%. On the test set, p-Len drops to 1.15 with a 100% success rate.
+
+**Full solver** (Table 3): trained on 8K SAT + 8K UNSAT `SR(U(10, 40))` formulas and tested on `SR(40)`. "Predicted" is the SAT/UNSAT classification without a certificate.
+
+| Model | Proven SAT | Proven UNSAT | Proven total | Predicted SAT | Predicted UNSAT | Predicted total |
+| --- | --- | --- | --- | --- | --- | --- |
+| NeuRes | 96.8 | 99.6 | 98.2 | 84.28 | 99.2 | 91.65 |
+| NeuroSAT | 70 | – | – | 73 | 96 | 85 |
+
 ## Installation
 
 ```bash
@@ -45,7 +66,22 @@ If you want Weights & Biases logging (default), put your API key in `wandb_api_k
 
 NeuRes is trained and evaluated on the **SR(n)** distribution from [NeuroSAT](https://arxiv.org/abs/1802.03685), where `n` is the number of Boolean variables in the formula. Training data uses `SR(U(10, 40))` — `n` sampled uniformly from `[10, 40]` per formula. Out-of-distribution evaluation uses fixed `SR(40)`, `SR(80)`, `SR(120)`, `SR(160)`, `SR(200)`. Teacher resolution proofs are produced with the [BooleForce](https://fmv.jku.at/booleforce/) SAT solver.
 
-Datasets live in [data/](data/) under one directory per variant (e.g. [data/res-3/](data/), [data/res-7/](data/), [data/sat-4/](data/)). [envs/res_unsat.py](envs/res_unsat.py) first looks for a pickled `dataset.pkl` (or `test_dataset.pkl` under `--test_only`) and falls back to building one from `train.csv` / `val.csv` / `test.csv` with columns `formula`, `sat`, `assignment`, `res_proof`. The `data/` directory is gitignored — bring your own SR(n) generator or BooleForce proof dump, or contact the authors for the splits used in the paper.
+Datasets live in `data/` under one directory per variant (e.g. `data/res-3/`, `data/res-7/`, `data/sat-4/`). [envs/res_unsat.py](envs/res_unsat.py) first looks for a pickled `dataset.pkl` (or `test_dataset.pkl` under `--test_only`) and falls back to building one from `train.csv` / `val.csv` / `test.csv`. The `data/` directory is gitignored — bring your own SR(n) generator and BooleForce proofs, or [open an issue](https://github.com/Oschart/NeuRes/issues) to ask for the splits used in the paper.
+
+### CSV format
+
+Each CSV has the columns `formula`, `sat`, `assignment` and `res_proof`. Line breaks inside the `formula` and `res_proof` strings are the two characters `\n` (a literal backslash and an `n`), not real newlines:
+
+| Column | Content | Example |
+| --- | --- | --- |
+| `formula` | DIMACS CNF: header line, then one clause per line ending in ` 0` | `p cnf 2 4\n1 2 0\n-1 2 0\n1 -2 0\n-1 -2 0\n` |
+| `sat` | `1` if satisfiable, else `0` | `0` |
+| `assignment` | SAT rows only: one signed literal per variable, comma-separated | `-1,2` (for some other, satisfiable formula) |
+| `res_proof` | UNSAT rows only: a TraceCheck-style resolution trace (BooleForce's proof output), one line per clause: `<id> <literals> 0 <antecedent ids> 0` | `5 2 0 1 2 0\n6 -2 0 3 4 0\n7 0 5 6 0\n` |
+
+In `res_proof`, clause ids `1..n_clauses` refer to the original clauses in `formula` order. Lines with no antecedents (`... 0 0`) restate original clauses and are skipped. Every derived clause must have **exactly two** antecedents, because the loader assumes binary resolution steps. Rows with an empty field leave it blank.
+
+The dataset name has an effect: the assignment decoder (the SAT head) is only built when the name contains `sat` ([networks/neu_res.py](networks/neu_res.py#L49)). A hybrid SAT+UNSAT dataset therefore needs `sat` in its directory name.
 
 ## Training
 
@@ -53,7 +89,8 @@ All training is launched through [train.py](train.py), which reads its flags fro
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--exp_name` | `default_exp` | Folder name under `checkpoints/<exp_name>/<dataset>/` |
+| `--exp_name` | `default_exp` | Folder name under `checkpoints/<exp_name>/<variant>/` |
+| `--variant` | `base` | Subfolder of the checkpoint directory (it is not the dataset name) |
 | `--dataset` | `res-3` | Subdirectory of `data/` to load |
 | `--c_selector` | `full_attn` | One of `casc_attn`, `full_attn`, `anch_attn` (see Architecture) |
 | `--emb_size` | `128` | Literal/clause embedding dimension |
@@ -66,7 +103,7 @@ All training is launched through [train.py](train.py), which reads its flags fro
 | `--bootstrap_shrink` | off | Enables expert iteration (proof-shortening); see below |
 | `--no_wandb` | off | Disable W&B logging entirely |
 
-Checkpoints are written to `checkpoints/<exp_name>/<dataset>/{best_model,latest_model}.pth`. Resume with `--checkpoint <path>`.
+Checkpoints are written to `checkpoints/<exp_name>/<variant>/{best_model,latest_model}.pth`, i.e. `checkpoints/<exp_name>/base/` unless you pass `--variant`. Resume with `--checkpoint <path>`.
 
 ### Main experiment (supervised teacher-forcing)
 
@@ -84,7 +121,7 @@ python train.py \
     --n_epochs 50
 ```
 
-Swap `--c_selector full_attn` for `casc_attn` or `anch_attn` to reproduce the attention-variant ablation in Table 1 of the paper. Use `--batch_size 8` (or more) to amortize the cost of message-passing across formulas — `batch_size=1` matches the paper but trains slowly.
+Swap `--c_selector full_attn` for `casc_attn` or `anch_attn` to reproduce the attention-variant ablation in Table 1 of the paper. Use `--batch_size 8` (or more) to amortize the cost of message-passing across formulas — `batch_size=1` matches the paper but trains slowly. On Ampere or newer GPUs, `--autocast_dtype bf16` runs the forward pass in bfloat16 for a further speed-up (the default `none` keeps fp32).
 
 The full SAT+UNSAT solver from Table 3 is trained on the hybrid `sat-4` dataset (8K SAT + 8K UNSAT formulas), which jointly minimizes the resolution loss and the assignment-decoder BCE:
 
@@ -93,8 +130,14 @@ python train.py \
     --exp_name FA-Dynamic-full \
     --dataset sat-4 \
     --c_selector full_attn \
+    --emb_size 128 \
+    --n_rounds 32 \
+    --lr_schedule "linear(5e-5)" \
+    --gamma 0.99 \
     --n_epochs 50
 ```
+
+The assignment decoder is enabled by the `sat` in the dataset name (see [CSV format](#csv-format)); there is no separate flag.
 
 ### Bootstrapped training (proof shrinking via expert iteration)
 
@@ -107,7 +150,7 @@ python train.py \
     --c_selector full_attn \
     --n_epochs 30 \
     --bootstrap_shrink \
-    --checkpoint checkpoints/FA-Dynamic/res-3/best_model.pth
+    --checkpoint checkpoints/FA-Dynamic/base/best_model.pth
 ```
 
 Notes:
@@ -115,9 +158,15 @@ Notes:
 - SAT rows are skipped during the unsupervised preroll; only UNSAT rows are candidates for shrinking.
 - Add `--shrink_skip` to drop rows whose proof was just shrunk from the next supervised pass (the original recipe), or leave it off to keep training on the shorter proof immediately.
 
+An example of a shortened proof: the teacher's (BooleForce) proof of a formula, and the much shorter proof NeuRes found for it during bootstrapping.
+
+Teacher proof             |  NeuRes proof
+:-------------------------:|:-------------------------:
+![](./images/proofred1_expert.png)  |  ![](./images/proofred1_neures.png)
+
 ### Single-formula smoke test
 
-[overfit_test.py](overfit_test.py) trains on a single example until it is solved with probability 1.0 — the only built-in correctness check after touching model or training internals. It loads the `CA-Dynamic` entry from [ablations.json](ablations.json):
+[overfit_test.py](overfit_test.py) trains on a single example until it is solved with probability 1.0 — the only built-in correctness check after touching model or training internals. It uses the same flags as `train.py` (defaults: `full_attn`), not `ablations.json`:
 
 ```bash
 python overfit_test.py --exp_name overfit --dataset res-3
@@ -125,20 +174,20 @@ python overfit_test.py --exp_name overfit --dataset res-3
 
 ## Evaluation
 
-[evaluate.py](evaluate.py) reads model configs from [ablations.json](ablations.json) (a `{model_name: {config_overrides}}` registry — fill in the `checkpoint` path for each entry before running) and reports success rate and proof length (p-Len, normalized by the teacher proof length) on the dataset's test split.
+[evaluate.py](evaluate.py) reads model configs from [ablations.json](ablations.json), a `{model_name: {config_overrides}}` registry. Point each entry's `checkpoint` at a trained model (e.g. `checkpoints/<exp_name>/base/best_model.pth`) before running. It runs each model on the dataset's test split and prints the fraction of formulas solved and the mean episode length (number of steps) over solved formulas.
 
 ```bash
 # Single model
 python evaluate.py --models CA-Dynamic --dataset res-7 --eval_dir my_eval
 
-# Every entry in ablations.json (one process per model)
+# Every entry in ablations.json (one process per model); omitting --models does the same
 python evaluate.py --models all --dataset res-7
 
 # Shard the test set across machines
 python evaluate.py --models CA-Dynamic --dataset res-7 --n_chunks 4 --chunk_id 0
 ```
 
-Results are pickled to `<eval_dir>/<dataset>/<model_name>.pkl`. Larger out-of-distribution datasets like `SR(80)`–`SR(200)` (Figure 5) typically need `--max_H` raised to allow longer rollouts.
+Per-formula results (solved flag, episode length) are pickled to `<eval_dir>/<dataset>/<model_name>.pkl`. Note that the printed episode length is not the paper's p-Len, which divides the proof length by the teacher's proof length. Larger out-of-distribution datasets like `SR(80)`–`SR(200)` (Figure 5) typically need `--max_H` raised to allow longer rollouts.
 
 ## Repository layout
 
@@ -150,7 +199,11 @@ Results are pickled to `<eval_dir>/<dataset>/<model_name>.pkl`. Larger out-of-di
 - [solvers/base.py](solvers/base.py) — `BaseSolver`: optimizer, checkpointing, batched loss aggregation
 - [trainers/teacher_force.py](trainers/teacher_force.py) — top-level train/val/test loop and bootstrapping preroll
 - [common/utils.py](common/utils.py) — `get_config()` (single source of truth for hyperparameters)
-- [ablations.json](ablations.json) — registry of named model configs for `evaluate.py` / `overfit_test.py`
+- [ablations.json](ablations.json) — registry of named model configs for `evaluate.py`
+
+## License
+
+Released under the [MIT License](LICENSE).
 
 ## Citation
 
