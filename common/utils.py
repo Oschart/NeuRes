@@ -90,7 +90,9 @@ class RolloutData(NamedTuple):
 
 class Episode(NamedTuple):
     idx: int
-    ret_dict: dict
+    formula: "Formula"
+    solved: bool
+    ep_len: float
     extras: dict
 
 
